@@ -1,0 +1,94 @@
+services:
+  # Base de datos PostgreSQL
+  postgres:
+    image: postgres:15-alpine
+    container_name: auth-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB_AUTH}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_MULTIPLE_DATABASES: authentication,request
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      # Mapear el script para crear múltiples bases de datos
+      - ./init-scripts/create-multiple-postgresql-databases.sh:/docker-entrypoint-initdb.d/01-create-databases.sh
+      # Mapear el script de inicialización del servicio de autenticación
+      - ./authentication-service/init-scripts/init.sql:/docker-entrypoint-initdb.d/02-init-authentication.sql
+      # Mapear el script de inicialización del servicio de request
+      - ./request-service/init-scripts/init.sql:/docker-entrypoint-initdb.d/03-init-request.sql
+    networks:
+      - auth-network
+      - req-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB_AUTH}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Servicio de autenticación
+  authentication-service:
+    build:
+      context: ./authentication-service
+      dockerfile: Dockerfile
+    container_name: auth-service
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE}
+      SPRING_DATASOURCE_URL: r2dbc:postgresql://postgres:5432/${POSTGRES_DB_AUTH}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
+      SERVER_PORT: 8081
+    ports:
+      - "${AUTH_PORT}:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - auth-network
+      - req-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  # Servicio de peticiones
+  request-service:
+    build:
+      context: ./request-service
+      dockerfile: Dockerfile
+    container_name: req-service
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE}
+      SPRING_DATASOURCE_URL: r2dbc:postgresql://postgres:5432/${POSTGRES_DB_REQ}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
+      SERVER_PORT: 8080
+    ports:
+      - "${REQUEST_PORT}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - auth-network
+      - req-network
+
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+volumes:
+  postgres_data:
+
+networks:
+  auth-network:
+    driver: bridge
+  req-network:
+    driver: bridge
